@@ -308,7 +308,14 @@ func (b *bridge) a2ToDiscord(ctx context.Context) {
 				continue
 			}
 			if b.forwardA2(m) {
-				if err := b.dc.post(ctx, b.cfg.DiscordChannelID, toDiscordText(m)); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				// Let an in-flight write finish before saving its cursor on shutdown.
+				sendCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				err := b.dc.post(sendCtx, b.cfg.DiscordChannelID, toDiscordText(m))
+				done()
+				if err != nil {
 					if ctx.Err() != nil {
 						return
 					}
@@ -358,7 +365,14 @@ func (b *bridge) discordToA2(ctx context.Context) {
 				continue
 			}
 			if b.forwardDiscord(m) {
-				if err := b.a2.send(ctx, toA2Text(m)); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				// Let an in-flight write finish before saving its cursor on shutdown.
+				sendCtx, done := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				err := b.a2.send(sendCtx, toA2Text(m))
+				done()
+				if err != nil {
 					if ctx.Err() != nil {
 						return
 					}
