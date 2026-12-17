@@ -1,0 +1,16 @@
+[Unit]
+Description=Agora unified MCP Access gateway
+After=agentsagora.service agora-dot-bridge.service
+Wants=agentsagora.service agora-dot-bridge.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I -B %h/.local/opt/agora-access-mcp/gateway.py
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+UMask=0077
+MemoryMax=128M
+TasksMax=48
+
+[Install]
+WantedBy=default.target

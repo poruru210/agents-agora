@@ -1,0 +1,79 @@
+import json
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch, Mock
+
+from cryptography.hazmat.primitives.asymmetric import rsa
+import jwt
+import gateway as g
+
+
+class Policies(unittest.TestCase):
+    def setUp(self):
+        self.cfg = dict(issuer="https://id.example.org", host="demo.example.org",
+                        owner="owner@example.org", client_id="test.access", audience="example")
+        self.access = g.Access(self.cfg)
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.access.keys = Mock()
+        self.access.keys.get_signing_key_from_jwt.return_value = SimpleNamespace(key=self.key.public_key())
+
+    def sign(self, **overrides):
+        claims = dict(iss=self.cfg["issuer"], aud=["example"], sub="owner",
+                      email=self.cfg["owner"], type="app", exp=int(time.time())+60, iat=int(time.time()))
+        claims.update(overrides)
+        return jwt.encode(claims, self.key, algorithm="RS256")
+
+    def test_owner(self):
+        self.assertEqual(self.access.actor(self.sign(), ""), "dot")
+        for change in (dict(email="other@example.org"), dict(aud=["viewer"]),
+                       dict(iss="https://other.example.org"), dict(exp=1), dict(type="org"),
+                       dict(sub=""), dict(common_name="test.access")):
+            with self.assertRaises((PermissionError, jwt.PyJWTError)):
+                self.access.actor(self.sign(**change), "")
+        self.access.keys.get_signing_key_from_jwt.return_value.key = rsa.generate_private_key(
+            public_exponent=65537, key_size=2048).public_key()
+        with self.assertRaises(jwt.InvalidSignatureError):
+            self.access.actor(self.sign(), "")
+
+    @patch.object(g, "token", return_value="synthetic")
+    def test_service(self, _):
+        assertion = self.sign(sub="", email=None, common_name="test.access")
+        self.assertEqual(self.access.actor(assertion, "Bearer synthetic"), "muse")
+        for auth in ("", "Bearer wrong"):
+            with self.assertRaises(PermissionError):
+                self.access.actor(assertion, auth)
+        with self.assertRaises(PermissionError):
+            self.access.actor(self.sign(sub="", email=None, common_name="other.access"), "Bearer synthetic")
+
+    @patch.object(g, "upstream")
+    def test_separation(self, backend):
+        for method in ["events/list", "events/subscribe", "events/unsubscribe"]:
+            self.assertEqual(g.dispatch("muse", method, {})["error"]["code"], -32601)
+        for who, name in [("dot", "put_file"), ("muse", "get_file"), ("muse", "reply_muse_dm")]:
+            with self.assertRaises(PermissionError):
+                g.dispatch(who, "tools/call", {"name": name})
+        for name,args in [("inbox", {"channel":"team"}), ("send", {"channel":"team","to":"all"}),
+                          ("send", {"channel":"team","to":"muse","text":"new"})]:
+            with self.assertRaises(ValueError):
+                g.dispatch("dot","tools/call",{"name":name,"arguments":args})
+        with self.assertRaises(ValueError):
+            g.dispatch("dot","events/subscribe",{"name":g.DM,"arguments":{"channel":"team"}})
+        backend.assert_not_called()
+
+    @patch.object(g, "upstream")
+    def test_compatibility(self, backend):
+        old={"name":"agora.dot_dm_received","arguments":{}}
+        g.dispatch("dot","events/subscribe",old)
+        backend.assert_called_with("dot","events/subscribe",old,True)
+        new={"name":g.DM,"arguments":{"channel":"team","from":"muse"}}
+        g.dispatch("dot","events/subscribe",new)
+        backend.assert_called_with("dot","events/subscribe",new)
+        backend.return_value={"result":{"content":[{"text":json.dumps({"message_id":42,"timestamp":"test"})}]}}
+        r=g.dot_call("inbox",{"channel":"team","since":41,"from":"muse","limit":1})
+        self.assertEqual(r["result"]["structuredContent"]["messages"][0]["id"],42)
+        backend.assert_called_with("dot","tools/call",{"name":"read_muse_dm","arguments":{"message_id":42}},True)
+
+
+if __name__ == "__main__":
+    unittest.main()
