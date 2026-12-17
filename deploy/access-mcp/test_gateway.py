@@ -91,5 +91,37 @@ class Policies(unittest.TestCase):
         self.assertEqual(g.dot_call("inbox",args)["result"]["structuredContent"]["messages"], [row])
 
 
+    @patch.object(g, "relay")
+    def test_websocket(self, relay):
+        import base64
+        import http.client
+        import threading
+        async def accept(client, path, key, authorization):
+            client.sendall(b"HTTP/1.1 101 Switching Protocols\r\n\r\n")
+        relay.side_effect = accept
+        headers = {"Host": self.cfg["host"], "Upgrade": "websocket", "Connection":"Upgrade",
+                   "Sec-WebSocket-Version":"13", "Authorization":"Bearer synthetic",
+                   "Sec-WebSocket-Key":base64.b64encode(bytes(16)).decode(),
+                   "Cf-Access-Jwt-Assertion":self.sign(sub="",email=None,common_name=self.cfg["client_id"])}
+        with patch.object(g, "access", self.access, create=True), patch.object(g, "token", return_value="synthetic"), \
+                g.ThreadingHTTPServer(("127.0.0.1",0),g.Gateway) as server:
+            threading.Thread(target=server.serve_forever,daemon=True).start()
+            try:
+                for path,extra,status in [
+                    ("/ws",{"Authorization":"Bearer wrong"},403),
+                    ("/ws",{"Cf-Access-Jwt-Assertion":self.sign()},403),
+                    ("/ws",{"Origin":"https://example.org"},403),
+                    ("/ws?token=bad",{},403), ("/ws?channel=team",{},101)]:
+                    c = http.client.HTTPConnection(*server.server_address,timeout=3)
+                    try:
+                        c.request("GET",path,headers=headers | extra)
+                        self.assertEqual(c.getresponse().status,status)
+                    finally:
+                        c.close()
+                relay.assert_awaited_once()
+            finally:
+                server.shutdown()
+
+
 if __name__ == "__main__":
     unittest.main()

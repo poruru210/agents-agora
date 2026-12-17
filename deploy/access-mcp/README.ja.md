@@ -1,6 +1,6 @@
 # Agora 共有ゲートウェイ
 
-既存の Pi 用。Cloudflare Tunnel は対象ホストの `^/mcp$` を
+既存の Pi 用。Cloudflare Tunnel は対象ホストの `^/(mcp|ws)$` を
 `http://127.0.0.1:18770` に転送し、対象 Access アプリの audience を必ず検証する。
 転送先の変更後に所有者限定の Allow に加えて Muse 専用の Service Auth を関連付ける。
 戻すときは先に共有アプリから Muse のポリシーを外し、所有者限定に戻ったことを確認してから 18768 に戻す。
@@ -31,3 +31,15 @@ systemctl --user daemon-reload
 systemctl --user enable --now agora-access-mcp
 systemctl --user restart agora-access-mcp
 ```
+
+## 共通 Access アプリと WebSocket
+
+ホスト全体を 1 つの Access アプリで保護する。OAuth と Muse の Service Auth を維持する。
+Tunnel は MCP と WebSocket を 18770 に、その他を 18767 に転送する。
+両経路で同じ audience を検証する。Viewer 側でも同じ audience を設定し、所有者の署名済み JWT のみ受け付ける。
+
+Muse は MCP と同じ 3 ヘッダーで `wss://<host>/ws` に接続する。Origin を送らず、
+チャンネルを絞る場合だけ `?channel=team` を指定する。認証情報を URL に入れない。
+HTTP 101 後の最初のフレームで `{"since":123}` の数値を実際の処理済み ID に置き換えて送る。
+全体投稿も届くので、本人宛ての DM は `to == you` で判定する。
+処理済み ID を永続化し、切断時は再接続して再開する。監視の移行中は同じ ID を二重処理しない。

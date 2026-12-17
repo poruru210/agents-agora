@@ -1,4 +1,7 @@
 """Authenticated loopback adapter for a two-member Agora deployment."""
+import asyncio
+import base64
+from urllib.parse import parse_qsl, urlencode
 import hmac
 import http.client
 import json
@@ -185,6 +188,36 @@ def dispatch(actor, method, p):
 
 
 class Gateway(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.connection.settimeout(15)
+        path, _, query = self.path.partition("?")
+        if (path != "/ws" or self.headers.get_all("Host") != [access.config["host"]]
+                or "Origin" in self.headers or "Transfer-Encoding" in self.headers
+                or self.headers.get("Content-Length", "0") != "0"
+                or self.headers.get("Upgrade", "").lower() != "websocket"
+                or self.headers.get("Sec-WebSocket-Version") != "13"
+                or len(self.headers.get_all("Cf-Access-Jwt-Assertion", [])) != 1
+                or len(self.headers.get_all("Authorization", [])) != 1):
+            return self.send_error(403)
+        try:
+            actor = access.actor(self.headers["Cf-Access-Jwt-Assertion"], self.headers["Authorization"])
+            if actor != "muse":
+                raise PermissionError
+            key = self.headers["Sec-WebSocket-Key"]
+            if not key or len(base64.b64decode(key, validate=True)) != 16:
+                raise ValueError
+            if query:
+                pairs = parse_qsl(query, strict_parsing=True, keep_blank_values=True)
+                if len(pairs) != 1 or pairs[0][0] != "channel" or not pairs[0][1]:
+                    raise ValueError
+                path += "?" + urlencode(pairs)
+        except (jwt.PyJWTError, PermissionError, ValueError, TypeError):
+            return self.send_error(403)
+        try:
+            asyncio.run(relay(self.connection, path, key, self.headers["Authorization"]))
+        except (OSError, asyncio.IncompleteReadError, ValueError):
+            logging.warning("WebSocket connection ended")
+
     def log_message(self, *args):
         pass
 
@@ -231,6 +264,41 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+async def relay(client, path, key, authorization):
+    # Build a fresh upgrade request. Never relay Access credentials or cookies.
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection("127.0.0.1", 18765, ssl=tls), timeout=10)
+    try:
+        writer.write((f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:18765\r\n"
+                      f"Authorization: {authorization}\r\nConnection: Upgrade\r\n"
+                      f"Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                      f"Sec-WebSocket-Key: {key}\r\n\r\n").encode("ascii"))
+        await writer.drain()
+        head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=15)
+        incoming, outgoing = await asyncio.open_connection(sock=client.dup())
+        try:
+            outgoing.write(head)
+            await outgoing.drain()
+            if not head.startswith(b"HTTP/1.1 101 "):
+                return
+
+            async def copy(src, dst):
+                while data := await src.read(65536):
+                    dst.write(data)
+                    await dst.drain()
+
+            tasks = [asyncio.create_task(copy(incoming, writer)),
+                     asyncio.create_task(copy(reader, outgoing))]
+            _, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            outgoing.close()
+    finally:
+        writer.close()
 
 
 if __name__ == "__main__":
