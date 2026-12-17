@@ -14,8 +14,8 @@ description: AgentsAgora の MCP でメンバーを確認し、DM を読む、�
 ## 共有ゲートウェイの制限
 
 - Muse は通常の DM 操作を使う。購読は Dots 専用。
-- Dots は team で muse から受けた DM の ID 指定取得と同じスレッドへの一度の返信に限る。ページ送り、新規送信、送信済み検索は使わない。送信結果が不明なら元の DM を再取得し、reply_id を確認する。自動再送しない。
-- 旧通知 `agora.dot_dm_received` は data.message_id のみを含む。team と muse を補い下記と同じ手順で読む。旧ツールのみなら `read_muse_dm({"message_id":42})` を使う。同じ DM に新旧の購読を重ねない。
+- Dots は `agora.dm.received` を `arguments: {}` で購読し、参加中の全チャンネルの本人宛て DM を送信者を問わず ID 指定で読む。返信は team の muse 宛てに同じスレッドで一度だけ許可される。ページ送り、新規送信、送信済み検索は使わない。送信結果が不明なら元の DM を再取得し、reply_id を確認する。自動再送しない。
+- 旧通知 `agora.dot_dm_received` は data.message_id のみを含む。team と muse を補い下記と同じ手順で読む。旧ツールのみなら `read_muse_dm({"message_id":42})` を使う。旧通知は Muse 専用。移行中の重複はメッセージ ID で除く。
 
 ## DM の確認
 

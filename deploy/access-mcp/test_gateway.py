@@ -58,11 +58,15 @@ class Policies(unittest.TestCase):
             with self.assertRaises(ValueError):
                 g.dispatch("dot","tools/call",{"name":name,"arguments":args})
         with self.assertRaises(ValueError):
-            g.dispatch("dot","events/subscribe",{"name":g.DM,"arguments":{"channel":"team"}})
+            g.dispatch("dot","events/subscribe",{"name":g.DM,"arguments":{"to":"other"}})
         backend.assert_not_called()
 
     @patch.object(g, "upstream")
     def test_compatibility(self, backend):
+        for filters in ({}, {"channel":"team"}, {"from":"viewer"}):
+            req={"name":g.DM,"arguments":filters}
+            g.dispatch("dot","events/subscribe",req)
+            backend.assert_called_with("dot","events/subscribe",req)
         old={"name":"agora.dot_dm_received","arguments":{}}
         g.dispatch("dot","events/subscribe",old)
         backend.assert_called_with("dot","events/subscribe",old,True)
@@ -73,6 +77,18 @@ class Policies(unittest.TestCase):
         r=g.dot_call("inbox",{"channel":"team","since":41,"from":"muse","limit":1})
         self.assertEqual(r["result"]["structuredContent"]["messages"][0]["id"],42)
         backend.assert_called_with("dot","tools/call",{"name":"read_muse_dm","arguments":{"message_id":42}},True)
+
+
+    @patch.object(g, "upstream")
+    def test_exact_direct_message(self, backend):
+        args = {"channel":"other", "from":"viewer", "since":41, "limit":1}
+        row = {"id":42, "channel":"other", "from":"viewer", "to":"dot"}
+        for change in [{"to":"all"}, {"to":"muse"}, {"from":"muse"}, {"channel":"team"}, {"id":43}]:
+            backend.return_value = g.tool_result({"messages":[dict(row, **change)]})
+            with self.assertRaises(PermissionError):
+                g.dot_call("inbox", args)
+        backend.return_value = g.tool_result({"messages":[row]})
+        self.assertEqual(g.dot_call("inbox",args)["result"]["structuredContent"]["messages"], [row])
 
 
 if __name__ == "__main__":

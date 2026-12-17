@@ -92,7 +92,7 @@ func (h *eventHub) handle(req rpcReq) rpcResp {
 	failed := func() rpcResp { return rpcError(req.ID, -32603, "cannot persist event subscription") }
 	switch req.Method {
 	case "events/list":
-		schema := obj(map[string]any{"channel": map[string]any{"type": "string", "enum": channelsOf(h.member)}, "from": pString("Optional sender name")}, "channel")
+		schema := obj(map[string]any{"channel": map[string]any{"type": "string", "enum": channelsOf(h.member)}, "from": pString("Optional sender name")})
 		payload := obj(map[string]any{"message_id": map[string]any{"type": "integer"}, "channel": pString("Channel"), "from": pString("Sender")}, "message_id", "channel", "from")
 		return ok(map[string]any{"events": []any{map[string]any{"name": dmEvent, "description": "A direct message addressed to this member. Read it with inbox.", "delivery": []string{"webhook"}, "inputSchema": schema, "payloadSchema": payload}}})
 	case "events/unsubscribe":
@@ -118,13 +118,13 @@ func (h *eventHub) handle(req rpcReq) rpcResp {
 	if json.Unmarshal(req.Params, &p) != nil || p.Name != dmEvent || p.Cursor != nil || !p.Delivery.valid(h.host) {
 		return bad()
 	}
-	for k := range p.Arguments {
-		if k != "from" && k != "channel" {
+	for k, v := range p.Arguments {
+		if v == "" || (k != "from" && k != "channel") {
 			return bad()
 		}
 	}
 	ch, from := p.Arguments["channel"], p.Arguments["from"]
-	if !canUse(h.member, ch) || (from != "" && !canUse(from, ch)) {
+	if ch != "" && (!canUse(h.member, ch) || (from != "" && !canUse(from, ch))) {
 		return bad()
 	}
 	identity, _ := json.Marshal([]string{h.member, p.Delivery.URL, p.Name, ch, from})
@@ -193,7 +193,7 @@ func (h *eventHub) deliver(ctx context.Context) {
 			continue
 		}
 		last := h.sv.store.lastID()
-		if s.Since >= last || !canUse(s.Owner, s.Channel) || s.Credential == "" || h.sv.tokens.eventCredential(s.Owner) != s.Credential {
+		if s.Since >= last || s.Credential == "" || h.sv.tokens.eventCredential(s.Owner) != s.Credential {
 			continue
 		}
 		next := s
@@ -204,7 +204,7 @@ func (h *eventHub) deliver(ctx context.Context) {
 				break
 			}
 			m = nt.showMsg(m)
-			if m.To == s.Owner && m.Channel == s.Channel && (s.From == "" || s.From == m.From) {
+			if m.To == s.Owner && canUse(s.Owner, m.Channel) && (s.Channel == "" || m.Channel == s.Channel) && (s.From == "" || s.From == m.From) {
 				h.mu.Lock()
 				current := h.subs[id] == s
 				h.mu.Unlock()

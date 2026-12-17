@@ -21,6 +21,7 @@ func (fn webhookTestTransport) RoundTrip(r *http.Request) (*http.Response, error
 
 func TestEventsLifecycle(t *testing.T) {
 	f := setup(t)
+	var senders []string
 	clock := fakeClock(f.sv, time.Now())
 	rpc := func(member, method string, params any) map[string]any {
 		t.Helper()
@@ -64,8 +65,9 @@ func TestEventsLifecycle(t *testing.T) {
 			}
 		} else {
 			received = append(received, id)
+			senders = append(senders, body["data"].(map[string]any)["from"].(string))
 			notifiedID = body["data"].(map[string]any)["message_id"].(float64)
-			if body["eventId"] != id || body["name"] != dmEvent || strings.Contains(string(raw), "private text") || body["data"].(map[string]any)["from"] != "bob" {
+			if body["eventId"] != id || body["name"] != dmEvent || strings.Contains(string(raw), "private text") {
 				t.Error("unexpected event data")
 			}
 			if len(received) == 1 {
@@ -154,9 +156,19 @@ func TestEventsLifecycle(t *testing.T) {
 	advance(clock, 8*24*time.Hour)
 	sendDM("bob", "alice")
 	f.sv.events.deliver(t.Context())
+	p["arguments"] = map[string]string{}
+	subscribe()
+	sendDM("bob", "all")
+	sendDM("bob", "carol")
+	sendDM("carol", "alice")
+	sendDM("bob", "alice")
+	f.sv.events.deliver(t.Context())
 	mu.Lock()
 	defer mu.Unlock()
-	if checks != 3 || len(received) != 2 || received[0] != received[1] || !strings.HasSuffix(received[0], "_5") {
+	if len(received) != 4 || len(senders) != 4 || senders[2] != "carol" || senders[3] != "bob" {
+		t.Fatalf("unexpected delivery %v", senders)
+	}
+	if checks != 4 || received[0] != received[1] || !strings.HasSuffix(received[0], "_5") {
 		t.Fatalf("checks=%d events=%v", checks, received)
 	}
 }

@@ -81,15 +81,27 @@ def dot_call(name, args):
     if name == "members":
         if args:
             raise ValueError
-        return tool_result({"you": "dot", "your_channels": ["team"],
+        identity = upstream("dot", "tools/call", {"name": "members", "arguments": {}})
+        channels = identity["result"]["structuredContent"]["your_channels"]
+        return tool_result({"you": "dot", "your_channels": channels,
                             "members": [{"name": "dot"}, {"name": "muse"}]})
-    if args.get("channel") != "team":
+    if name == "send" and args.get("channel") != "team":
         raise PermissionError
     if name == "inbox":
         since = args.get("since")
-        if (set(args) != {"channel", "from", "since", "limit"} or args["from"] != "muse"
+        if (set(args) != {"channel", "from", "since", "limit"} or not args["from"] or not args["channel"]
                 or type(since) is not int or since < 0 or args["limit"] != 1):
             raise ValueError
+        if (args["channel"], args["from"]) != ("team", "muse"):
+            r = upstream("dot", "tools/call", {"name": "inbox", "arguments": args})
+            rows = r.get("result", {}).get("structuredContent", {}).get("messages") or []
+            if not rows:
+                raise PermissionError
+            msg = rows[0]
+            if (msg.get("id"), msg.get("to"), msg.get("from"), msg.get("channel")) != (
+                    since + 1, "dot", args["from"], args["channel"]):
+                raise PermissionError
+            return tool_result({"messages": [msg], "next_since": msg["id"], "more": False})
         op, data = "read_muse_dm", {"message_id": since + 1}
     else:
         if set(args) != {"channel", "to", "reply_to", "text"} or args["to"] != "muse":
@@ -118,8 +130,8 @@ def tools_for(actor):
                 continue
             schema = t["inputSchema"]
             if t["name"] == "inbox":
-                t["description"] = "Read one Muse DM by ID. Set since to message ID minus one."
-                fields = {"channel": "team", "from": "muse", "limit": 1, "since": None}
+                t["description"] = "Read one DM addressed to dot by ID. Set since to message ID minus one."
+                fields = {"channel": None, "from": None, "limit": 1, "since": None}
             else:
                 t["description"] = "Reply once to a verified Muse DM using its ID as reply_to."
                 fields = {"channel": "team", "to": "muse", "reply_to": None, "text": None}
@@ -159,11 +171,6 @@ def dispatch(actor, method, p):
     if actor == "dot" and method == "events/list":
         r = upstream(actor, method, {})
         events = r["result"]["events"]
-        for event in events:
-            event["inputSchema"] = {"type": "object", "additionalProperties": False,
-                                    "properties": {"channel": {"type": "string", "const": "team"},
-                                                   "from": {"type": "string", "const": "muse"}},
-                                    "required": ["channel", "from"]}
         old = upstream(actor, method, {}, True)
         events.extend(e for e in old["result"]["events"] if e["name"] in OLD_EVENTS)
         return r
@@ -171,7 +178,7 @@ def dispatch(actor, method, p):
         if p.get("name") in OLD_EVENTS:
             return upstream(actor, method, p, True)
         if method == "events/subscribe":
-            if p.get("name") != DM or p.get("arguments") != {"channel": "team", "from": "muse"}:
+            if p.get("name") != DM or not isinstance(p.get("arguments", {}), dict) or set(p.get("arguments", {})) - {"channel", "from"}:
                 raise ValueError
         return upstream(actor, method, p)
     return rpc_error(-32601, "Method not found")
