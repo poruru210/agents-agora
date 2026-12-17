@@ -420,6 +420,12 @@ func (sv *server) wsServe(fc *wsConnFrames, s wsSession) {
 				ce.code = wsCloseNormal
 			}
 			fc.writeClose(ce.code, "")
+			// An unread oversized frame can turn close into a TCP reset before the
+			// peer receives the close code. Bound both drain time and bytes.
+			if ce.code == wsCloseTooBig || ce.code == wsCloseProtocol {
+				fc.c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+				_, _ = io.CopyN(io.Discard, fc.r, 2*wsMaxInFrame)
+			}
 		}
 	}
 
