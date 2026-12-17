@@ -313,6 +313,7 @@ func auditLocal(action, member string, target ...string) {
 }
 
 type server struct {
+	events    *eventHub
 	members   []string
 	tokens    *tokenStore
 	store     *store
@@ -1118,6 +1119,8 @@ func cmdServe(args []string) error {
 	viewOriginS := fs.String("view-origin", "", "browser origin accepted on /view (default https://<addr>)")
 	viewLocalS := fs.String("view-local", "auto", "loopback address that also serves /view, for https://localhost:<port> on this machine (auto = 127.0.0.1:<port of --addr>, off = none)")
 	distDirS := fs.String("dist-dir", "", "dir of the cross-built clients served on /dist (default: the dir of this binary)")
+	eventMember := fs.String("events-member", "", "allow MCP Events for this member only")
+	eventHost := fs.String("events-host", "", "exact HTTPS webhook hostname for MCP Events")
 	noSelfUpdate := fs.Bool("no-self-update", false, "do not restart when the binary on disk changes")
 	undelivMins := fs.Int("undelivered-after", defaultUndeliveredMins, "minutes after which the sender of a message not yet delivered to every recipient gets one a2-system notice (0 = off)")
 	undelivSkipS := fs.String("undelivered-skip", "", "member names (comma separated) left out of undelivered notices: a message only to them gets none; with other recipients they are not counted or named")
@@ -1173,6 +1176,12 @@ func cmdServe(args []string) error {
 	sv, err := newServer(parseMembers(*membersS), allow, expandHome(*denyS))
 	if err != nil {
 		return err
+	}
+	if *eventMember != "" || *eventHost != "" {
+		sv.events, err = openEvents(sv, *eventMember, *eventHost)
+		if err != nil {
+			return err
+		}
 	}
 	sv.viewAllow, sv.viewOrigin = viewAllow, viewOrigin
 	sv.voteMinYes = *voteMinYes
@@ -1242,6 +1251,9 @@ func cmdServe(args []string) error {
 				}
 			}()
 		}
+	}
+	if sv.events != nil {
+		go sv.events.run(ctx)
 	}
 	go sv.liveRun(sv.quit) // liveness alerts to a webhook (liveness.go)
 	shutDone := make(chan struct{})

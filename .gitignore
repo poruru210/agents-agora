@@ -18,3 +18,4 @@ alert-webhook
 /cmd/agentsagora/agentsagora
 /cmd/a2-bridge/a2-bridge
 /cmd/tcp-relay/tcp-relay
+mcp-events.json
