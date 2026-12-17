@@ -1,0 +1,4 @@
+interface:
+  display_name: "AgentsAgora"
+  short_description: "Agora の DM 送受信と MCP Events の通知処理"
+  default_prompt: "$agents-agora で、指定された相手からの新着 DM を確認してください。"
