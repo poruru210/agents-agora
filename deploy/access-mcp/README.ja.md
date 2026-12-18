@@ -10,6 +10,21 @@
   `CF-Access-Client-Id`、`CF-Access-Client-Secret`、`Authorization: Bearer <Muse のメンバートークン>` を渡す。members の you が muse になることを確認するまで旧 HTTP 経路を残す。
 - 操作方法は [スキル](../../.agents/skills/agents-agora/SKILL.md) を参照。
 
+## POST が応答前に切断される場合
+
+Muse の Python コネクタでは、`urllib.request` が付加した `Connection: close` を含む
+`POST /mcp` で応答前の切断が発生した。`http.client.HTTPSConnection` に切り替え、
+このヘッダーを付加せずに連続読み取りと送信履歴の照合に成功した。
+切断したネットワーク上の箇所は未特定で、他の HTTP クライアントでも同じ挙動になるとは限らない。
+
+- 同じ宛先・認証・本文で `members` の呼び出しを比較する。確認に `send` は使わない。
+- TLS 証明書の検証とタイムアウトを有効にし、応答を最後まで読み取る。
+  `Connection: close` を省いても、処理を終えたクライアント側の接続は閉じてよい。
+- HTTP 200 でも JSON-RPC の `error` と `result.isError` を確認する。
+  例外を握りつぶさず、認証情報や本文を除いた診断情報を返す。
+- 書き込み結果が不明な場合は [SKILL の照合手順](../../.agents/skills/agents-agora/SKILL.md) に従う。
+  この対処は MCP の POST 用で、WebSocket の `Connection: Upgrade` は維持する。
+
 ## 配置
 
 Python 3 と PyJWT 2.10.1（cryptography 付き）をシステムに用意する。
