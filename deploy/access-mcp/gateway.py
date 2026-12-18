@@ -79,6 +79,33 @@ def tool_result(data):
                        "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}]}}
 
 
+IDS = "list_muse_dm_ids"
+
+def dm_id_page(args):
+    if (set(args) != {"since", "limit"} or type(args["since"]) is not int or
+            not 0 <= args["since"] < (1 << 63) or type(args["limit"]) is not int or
+            not 1 <= args["limit"] <= 50):
+        raise ValueError("invalid page")
+    r = upstream("dot", "tools/call", {"name": IDS, "arguments": args})
+    res = r.get("result", {})
+    if "error" in r or res.get("isError") is not False:
+        raise OSError("DM ID page unavailable")
+    page = res.get("structuredContent", {})
+    ids = page.get("message_ids")
+    more = page.get("more")
+    last = args["since"]
+    if (not isinstance(ids, list) or len(ids) > args["limit"] or type(more) is not bool
+            or (more and len(ids) != args["limit"])):
+        raise OSError("invalid DM ID page")
+    for mid in ids:
+        if type(mid) is not int or not last < mid < (1 << 63):
+            raise OSError("invalid DM ID page")
+        last = mid
+    if type(page.get("next_since")) is not int or page["next_since"] != last:
+        raise OSError("invalid DM ID cursor")
+    return tool_result({"message_ids": ids, "next_since": last, "more": more})
+
+
 def dot_call(name, args):
     # Keep the old DM authorization and reply lock for both generations of callers.
     if name == "members":
@@ -142,6 +169,13 @@ def tools_for(actor):
             schema["properties"] = {k: (schema["properties"][k] if v is None else
                                           {"const": v, "type": "integer" if k == "limit" else "string"})
                                     for k, v in fields.items()}
+        if any(t["name"] == IDS for t in result["result"]["tools"]):
+            # Advertise only when the existing authenticated core implements it.
+            tools.append({"name": IDS, "description": "Page the IDs of private Muse-to-Dot team DMs after since without reading or marking the messages delivered.",
+                          "inputSchema": {"type": "object", "additionalProperties": False,
+                                          "properties": {"since": {"type": "integer", "minimum": 0},
+                                                         "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+                                          "required": ["since", "limit"]}})
         old = upstream(actor, "tools/list", {}, True)
         tools.extend(t for t in old["result"]["tools"] if t["name"] in LEGACY)
     return {"result": {"tools": tools}}
@@ -164,6 +198,8 @@ def dispatch(actor, method, p):
         name, args = p.get("name"), p.get("arguments", {})
         if not isinstance(args, dict):
             raise ValueError
+        if actor == "dot" and name == IDS:
+            return dm_id_page(args)
         if actor == "dot" and name in LEGACY:
             return upstream(actor, method, p, True)
         if name not in CHAT:
