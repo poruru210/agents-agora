@@ -28,3 +28,52 @@ processed={ids[0],ids[-1]}  # already consumed from independently delivered even
 new=[m for p in [first,last] for m in p["message_ids"] if m not in processed]
 assert new==ids[1:-1]
 print("real core + gateway dispatch: 53 authorized IDs over pages 50+3; 212 unrelated rows excluded; replay is stable; two handled IDs skipped")
+
+# Run the HTTP handler against a synthetic bridge and the actual core ledger.
+from io import BytesIO
+from email.message import Message
+from types import SimpleNamespace
+
+g.access = SimpleNamespace(config={"host":"test"}, actor=lambda *_:"dot")
+def backend(actor, method, params, legacy=False):
+    if not legacy:
+        return loopback(actor,method,params)
+    mid = params["arguments"]["message_id"]
+    return g.tool_result({"message_id":mid, "timestamp":"test", "from":"muse",
+                          "to":"dot", "text":"private-fixture-body", "reply_id":None})
+g.upstream = backend
+
+class Output(BytesIO):
+    def __init__(self, fail):
+        super().__init__()
+        self.fail = fail
+    def write(self, data):
+        if self.fail and b"private-fixture-body" in data:
+            raise BrokenPipeError()
+        return super().write(data)
+
+def read(mid, legacy=False, fail=False):
+    h = object.__new__(g.Gateway)
+    h.path = "/mcp"
+    h.connection = SimpleNamespace(settimeout=lambda _:None)
+    h.send_response = h.send_header = h.end_headers = lambda *_:None
+    h.headers = Message()
+    h.headers["Host"] = "test"
+    h.headers["Cf-Access-Jwt-Assertion"] = "fixture"
+    params = ({"name":"read_muse_dm","arguments":{"message_id":mid}} if legacy else
+              {"name":"inbox","arguments":{"channel":"team","from":"muse","limit":1,"since":mid-1}})
+    raw = json.dumps(dict(jsonrpc="2.0",id=1,method="tools/call",params=params)).encode()
+    h.headers["Content-Length"] = str(len(raw))
+    h.rfile,h.wfile = BytesIO(raw),Output(fail)
+    h.do_POST()
+    assert b"private-fixture-body" in h.wfile.getvalue()
+
+read(ids[0], True)
+read(ids[1])
+read(ids[1])
+try:
+    read(ids[2], fail=True)
+except BrokenPipeError:
+    pass
+else:
+    raise AssertionError("write failure not exercised")

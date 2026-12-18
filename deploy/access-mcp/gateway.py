@@ -106,6 +106,38 @@ def dm_id_page(args):
     return tool_result({"message_ids": ids, "next_since": last, "more": more})
 
 
+def record_bridge_read(actor, method, params, out):
+    """Only after a completed response, reuse the core's inbox receipt writer."""
+    if actor != "dot" or method != "tools/call":
+        return
+    args = params.get("arguments", {})
+    result = out.get("result", {})
+    if not isinstance(args, dict) or result.get("isError") or not result.get("content"):
+        return
+    if params.get("name") == "read_muse_dm":
+        mid = args.get("message_id")
+        row = json.loads(result["content"][0]["text"])
+    elif params.get("name") == "inbox" and (args.get("channel"), args.get("from")) == ("team", "muse"):
+        mid = args["since"] + 1
+        row = result["structuredContent"]["messages"][0]
+    else:
+        return
+    if (type(mid) is not int or mid <= 0 or row.get("message_id") != mid
+            or row.get("from") != "muse" or row.get("to") != "dot"
+            or not isinstance(row.get("text"), str)):
+        raise ValueError("unexpected bridge row")
+    # Verify the exact ID before inbox can mark a later message delivered.
+    # The log is append-only, so this row remains first after mid-1.
+    page = dm_id_page({"since": mid - 1, "limit": 1})["result"]["structuredContent"]
+    if page["message_ids"] != [mid]:
+        raise ValueError("missing DM")
+    r = upstream("dot", "tools/call", {"name": "inbox", "arguments": {
+        "channel": "team", "from": "muse", "since": mid - 1, "limit": 1}})
+    msg = r["result"]["structuredContent"]["messages"][0]
+    if (msg["id"], msg["channel"], msg["from"], msg["to"]) != (mid, "team", "muse", "dot"):
+        raise ValueError("unexpected receipt target")
+
+
 def dot_call(name, args):
     # Keep the old DM authorization and reply lock for both generations of callers.
     if name == "members":
@@ -300,6 +332,11 @@ class Gateway(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        self.wfile.flush()
+        try:
+            record_bridge_read(actor, req["method"], params, out)
+        except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            logging.warning("Agora DM receipt not confirmed")
 
 
 async def relay(client, path, key, authorization):

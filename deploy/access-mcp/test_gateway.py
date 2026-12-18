@@ -123,5 +123,19 @@ class Policies(unittest.TestCase):
                 server.shutdown()
 
 
+    @patch.object(g, "upstream")
+    def test_no_receipt_for_mismatch_or_later_dm(self, backend):
+        params = {"name":"read_muse_dm", "arguments":{"message_id":42}}
+        row = {"message_id":43, "from":"muse", "to":"dot", "text":"fixture"}
+        with self.assertRaises(ValueError):
+            g.record_bridge_read("dot","tools/call",params,g.tool_result(row))
+        backend.assert_not_called()
+        row["message_id"] = 42
+        backend.return_value = g.tool_result({"message_ids":[43], "next_since":43, "more":False})
+        with self.assertRaises(ValueError):
+            g.record_bridge_read("dot","tools/call",params,g.tool_result(row))
+        backend.assert_called_once_with("dot","tools/call",{"name":g.IDS,"arguments":{"since":41,"limit":1}})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -47,7 +47,11 @@ func TestPythonGatewayToCoreIDs(t *testing.T) {
 	t.Log(string(output))
 	for _, id := range ids {
 		_, st, _ := receiptsAs(t, f, "muse", id)
-		if st["dot"] != rcPending {
+		want := rcPending
+		if id == ids[0] || id == ids[1] {
+			want = rcDelivered
+		}
+		if st["dot"] != want {
 			t.Fatal(fmt.Sprintf("receipt changed %d", id))
 		}
 	}
