@@ -7,10 +7,21 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 )
+
+func directDMFixture(t *testing.T) *fixture {
+	oldChannels, oldMembers := memberChannels, testMembers
+	t.Cleanup(func() { memberChannels, testMembers = oldChannels, oldMembers })
+	memberChannels = maps.Clone(memberChannels)
+	memberChannels["dot"] = []string{chTeam}
+	memberChannels["muse"] = []string{chTeam}
+	testMembers = append(slices.Clone(testMembers), "muse", "dot")
+	return setup(t)
+}
 
 func directArgs(channel, to, id, text string) map[string]any {
 	return map[string]any{"channel": channel, "to": to, "operation_id": id, "text": text}
@@ -25,18 +36,18 @@ func committedID(t *testing.T, out map[string]any, replayed bool) int64 {
 }
 
 func TestDirectDMGeneralAndMigration(t *testing.T) {
-	f := dotDMFixture(t)
+	f := directDMFixture(t)
 	key := "operation-shared-001"
-	legacy := map[string]any{"operation_id": key, "text": "old stored"}
-	out, bad := toolCall(t, f, "dot", dotDM, legacy)
-	if bad {
-		t.Fatal(out)
+	// Exact historical JSONL shape written before send_dm existed. Seed the old
+	// record without calling a retired API or mutating the production log.
+	oldRow := []byte(`{"id":1,"ts":"2020-01-01T00:00:00+09:00","channel":"team","from":"dot","to":"muse","text":"old stored","operation_id":"operation-shared-001"}` + "\n")
+	if err := os.WriteFile(f.sv.store.path, oldRow, 0600); err != nil {
+		t.Fatal(err)
 	}
-	original := committedID(t, out, false)
-	// Same durable message log, new generic API over old operation record.
+	const original int64 = 1
 	restartFixture(t, f)
 	args := directArgs(chTeam, "muse", key, "old stored")
-	out, bad = toolCall(t, f, "dot", directDM, args)
+	out, bad := toolCall(t, f, "dot", directDM, args)
 	if bad || committedID(t, out, true) != original {
 		t.Fatalf("legacy migration: %v", out)
 	}
@@ -47,9 +58,10 @@ func TestDirectDMGeneralAndMigration(t *testing.T) {
 			t.Fatalf("accepted %s conflict", field)
 		}
 	}
-	out, bad = toolCall(t, f, "dot", dotDM, legacy)
-	if bad || committedID(t, out, true) != original {
-		t.Fatalf("compatibility retry: %v", out)
+	// Reconciliation must not append, rewrite or discard the existing row.
+	preserved, err := os.ReadFile(f.sv.store.path)
+	if err != nil || !bytes.Equal(preserved, oldRow) || len(f.sv.store.msgs) != 1 {
+		t.Fatalf("old operation record changed or duplicated: %s; %v", preserved, err)
 	}
 	// Different sender may use the same ID. Same text + new ID is a separate DM.
 	out, bad = toolCall(t, f, "muse", directDM, directArgs(chTeam, "alice", key, "old stored"))
@@ -85,8 +97,37 @@ func TestDirectDMGeneralAndMigration(t *testing.T) {
 	}
 }
 
+func TestDirectDMRetiredToolRemoved(t *testing.T) {
+	f := directDMFixture(t)
+	for _, member := range []string{"dot", "muse", "alice", "erin"} {
+		_, list := mcpCall(t, f, member, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+		names := map[string]bool{}
+		for _, entry := range list["result"].(map[string]any)["tools"].([]any) {
+			name := entry.(map[string]any)["name"].(string)
+			names[name] = true
+		}
+		if !names[directDM] || !names["send"] || !names["inbox"] || names["send_muse_dm"] {
+			t.Fatalf("%s: unexpected tool set %v", member, names)
+		}
+		_, rejected := mcpCall(t, f, member, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"send_muse_dm","arguments":{"operation_id":"retired-operation-01","text":"no send"}}}`)
+		if rejected["error"] == nil || len(f.sv.store.msgs) != 0 {
+			t.Fatalf("%s: retired tool accepted or wrote a record: %v", member, rejected)
+		}
+	}
+	// Ordinary replies still use the original send path.
+	out, bad := toolCall(t, f, "muse", directDM, directArgs(chTeam, "dot", "ordinary-reply-test", "parent"))
+	if bad {
+		t.Fatal(out)
+	}
+	parent := committedID(t, out, false)
+	reply, bad := toolCall(t, f, "dot", "send", map[string]any{"channel": chTeam, "to":"muse", "text":"reply", "reply_to": parent})
+	if bad || reply["message"].(map[string]any)["reply_to"] != float64(parent) {
+		t.Fatalf("ordinary reply broken: %v", reply)
+	}
+}
+
 func TestDirectDMAuthorization(t *testing.T) {
-	f := dotDMFixture(t)
+	f := directDMFixture(t)
 	args := directArgs(chTeam, "muse", "operation-auth-0001", "hello")
 	for _, change := range []map[string]any{
 		{"to": ""}, {"to": "all"}, {"to": "unknown"}, {"to": "viewer"}, {"to": "a2-system"}, {"to": "erin"},
@@ -115,7 +156,7 @@ func TestDirectDMAuthorization(t *testing.T) {
 }
 
 func TestDirectDMOfflineAndReconnection(t *testing.T) {
-	f := dotDMFixture(t)
+	f := directDMFixture(t)
 	// Registered recipient with token, previously seen, now disconnected.
 	f.sv.live.touch("bob", f.sv.now().Add(-liveWindow-time.Minute))
 	args := directArgs(chTeam, "bob", "operation-offline-01", "store while disconnected")
@@ -150,7 +191,7 @@ func TestDirectDMOfflineAndReconnection(t *testing.T) {
 }
 
 func TestDirectDMConcurrentIndependentSenders(t *testing.T) {
-	f := dotDMFixture(t)
+	f := directDMFixture(t)
 	var wg sync.WaitGroup
 	const n = 12
 	results := make(chan Message, n*2)
@@ -189,12 +230,12 @@ func TestDirectDMGatewayLostResponseRestart(t *testing.T) {
 	if py == "" {
 		t.Skip("set AGORA_GATEWAY_TEST_PYTHON")
 	}
-	f := dotDMFixture(t)
+	f := directDMFixture(t)
 	run := func(mode, actor string) map[string]any {
 		t.Helper()
 		cmd := exec.Command(py, "-B", "integration_new_dm.py")
 		cmd.Dir = "../../deploy/access-mcp"
-		b, _ := json.Marshal(map[string]any{"url": f.srv.URL, "synthetic_fixture_key": f.tokens[actor], "mode": mode, "actor": actor, "api": "send_dm", "to": "alice"})
+		b, _ := json.Marshal(map[string]any{"url": f.srv.URL, "synthetic_fixture_key": f.tokens[actor], "mode": mode, "actor": actor, "to": "alice"})
 		cmd.Stdin = bytes.NewReader(b)
 		raw, err := cmd.CombinedOutput()
 		if err != nil {
@@ -240,7 +281,7 @@ func TestDirectDMGatewayLostResponseRestart(t *testing.T) {
 }
 
 func TestDirectDMOperationFollowsMemberRename(t *testing.T) {
-	f := dotDMFixture(t)
+	f := directDMFixture(t)
 	args := directArgs(chTeam, "bob", "operation-renamed-01", "one identity")
 	first, bad := toolCall(t, f, "alice", directDM, args)
 	if bad {

@@ -129,9 +129,6 @@ func mcpToolsFor(member string) []tool {
 	if museIDsAllowed(member) {
 		tools = append(tools, museIDsDescriptor())
 	}
-	if dotDMAllowed(member) {
-		tools = append(tools, dotDMDescriptor())
-	}
 	return tools
 }
 
@@ -222,7 +219,7 @@ func (sv *server) mcpDispatch(member, remote string, req rpcReq) (rpcResp, func(
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return rpcError(req.ID, -32602, "bad params"), nil
 		}
-		if !slices.Contains(mcpToolNames, p.Name) && !(p.Name == museIDs && museIDsAllowed(member)) && !(p.Name == dotDM && dotDMAllowed(member)) {
+		if !slices.Contains(mcpToolNames, p.Name) && !(p.Name == museIDs && museIDsAllowed(member)) {
 			return rpcError(req.ID, -32602, "unknown tool "+p.Name), nil
 		}
 		if len(p.Arguments) == 0 || string(p.Arguments) == "null" {
@@ -275,15 +272,6 @@ func (sv *server) mcpCall(member, name string, raw json.RawMessage) (map[string]
 			return nil, callAudit{err: err}
 		}
 		return sv.sendDirectDM(member, a.Channel, a.To, a.OperationID, a.Text)
-	case dotDM:
-		var a struct {
-			OperationID string `json:"operation_id"`
-			Text        string `json:"text"`
-		}
-		if err := dec(&a); err != nil {
-			return nil, callAudit{err: err}
-		}
-		return sv.sendDotDM(member, a.OperationID, a.Text)
 	case museIDs:
 		var a struct {
 			Since *int64
