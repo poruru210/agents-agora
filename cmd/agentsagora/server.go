@@ -84,9 +84,9 @@ type store struct {
 	path           string
 	mu             sync.Mutex
 	msgs           []Message
-	notify         chan struct{} // closed and replaced on every append
+	notify         chan struct{}                 // closed and replaced on every append
 	dmOperations   map[string]map[string]Message // operation ID -> historical sending member -> message
-	writeUncertain bool // fail closed after a possibly partial append until state is reopened
+	writeUncertain bool                          // fail closed after a possibly partial append until state is reopened
 }
 
 func openStore(path string) (*store, error) {

@@ -266,15 +266,15 @@ func (sv *server) mcpCall(member, name string, raw json.RawMessage) (map[string]
 	switch name {
 	case directDM:
 		var a struct {
-			Channel string `json:"channel"`
-			To string `json:"to"`
+			Channel     string `json:"channel"`
+			To          string `json:"to"`
 			OperationID string `json:"operation_id"`
-			Text string `json:"text"`
+			Text        string `json:"text"`
 		}
 		if err := dec(&a); err != nil {
-			return nil, callAudit{err:err}
+			return nil, callAudit{err: err}
 		}
-		return sv.sendDirectDM(member,a.Channel,a.To,a.OperationID,a.Text)
+		return sv.sendDirectDM(member, a.Channel, a.To, a.OperationID, a.Text)
 	case dotDM:
 		var a struct {
 			OperationID string `json:"operation_id"`
