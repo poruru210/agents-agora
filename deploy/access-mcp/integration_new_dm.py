@@ -6,9 +6,11 @@ import gateway as g
 
 cfg = json.load(sys.stdin)
 mode = cfg["mode"]
+caller = cfg.get("actor", "dot")
+api = cfg.get("api", g.NEW_DM)
 
 def core(actor, method, params, legacy=False):
-    assert actor == "dot" and not legacy
+    assert actor == caller and not legacy
     req = urllib.request.Request(cfg["url"] + "/mcp", data=json.dumps({
         "jsonrpc": "2.0", "id": 1, "method": method, "params": params
     }).encode(), headers={"Content-Type":"application/json",
@@ -24,8 +26,10 @@ def core(actor, method, params, legacy=False):
 g.upstream = core
 args = {"operation_id": "gateway-test-op-0001" if mode != "fresh" else "gateway-test-op-0002",
         "text": "synthetic fixture body"}
+if api == g.DIRECT_DM:
+    args.update(channel="team", to=cfg["to"])
 try:
-    out = g.dispatch("dot", "tools/call", {"name":g.NEW_DM, "arguments":args})
+    out = g.dispatch(caller, "tools/call", {"name":api, "arguments":args})
 except OSError:
     assert mode == "drop"
     print(json.dumps({"uncertain": True}))

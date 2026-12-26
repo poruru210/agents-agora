@@ -81,7 +81,8 @@ def tool_result(data):
 
 
 IDS = "list_muse_dm_ids"
-NEW_DM = "send_muse_dm"
+NEW_DM = "send_muse_dm"  # legacy compatibility only
+DIRECT_DM = "send_dm"
 
 def dm_id_page(args):
     if (set(args) != {"since", "limit"} or type(args["since"]) is not int or
@@ -164,15 +165,50 @@ def new_dot_dm(args):
     return tool_result(data)
 
 
+def direct_dm(actor, args):
+    # Authenticate at Access and use that same actor's native member token.
+    # Core applies normal channel membership and DM recipient authorization.
+    if (actor not in {"dot", "muse"} or
+            set(args) != {"channel", "to", "operation_id", "text"} or
+            any(not isinstance(args[k], str) for k in args) or
+            not args["channel"] or not args["to"] or args["to"] == "all" or
+            not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", args["operation_id"]) or
+            not args["text"].strip() or len(args["text"].encode("utf-8")) > 16384):
+        raise ValueError("invalid direct DM")
+    r = upstream(actor, "tools/call", {"name": DIRECT_DM, "arguments": args})
+    if "error" in r or r.get("result", {}).get("isError") is True:
+        return r
+    data = r.get("result", {}).get("structuredContent", {})
+    msg = data.get("message", {})
+    if (r.get("result", {}).get("isError") is not False or
+            type(msg.get("id")) is not int or msg["id"] <= 0 or
+            (msg.get("channel"), msg.get("from"), msg.get("to"), msg.get("reply_to", 0)) !=
+            (args["channel"], actor, args["to"], 0) or
+            msg.get("operation_id") != args["operation_id"] or
+            msg.get("text") != args["text"] or type(data.get("replayed")) is not bool):
+        raise OSError("direct DM result unconfirmed")
+    return tool_result(data)
+
+
+
 def dot_call(name, args):
     # Keep the old DM authorization and reply lock for both generations of callers.
     if name == "members":
         if args:
             raise ValueError
         identity = upstream("dot", "tools/call", {"name": "members", "arguments": {}})
-        channels = identity["result"]["structuredContent"]["your_channels"]
-        return tool_result({"you": "dot", "your_channels": channels,
-                            "members": [{"name": "dot"}, {"name": "muse"}]})
+        data = identity["result"]["structuredContent"]
+        if data.get("you") != "dot":
+            raise PermissionError
+        channels = data["your_channels"]
+        # Return all discoverable DM peers on shared, authorized channels only.
+        # No unrelated private member information leaks through discovery.
+        members = []
+        for member in data["members"]:
+            shared = [c for c in channels if c in member.get("channels", [])]
+            if shared:
+                members.append({"name": member["name"], "channels": shared})
+        return tool_result({"you": "dot", "your_channels": channels, "members": members})
     if name == "send" and args.get("channel") != "team":
         raise PermissionError
     if name == "inbox":
@@ -214,7 +250,7 @@ def tools_for(actor):
     if actor == "dot":
         for t in tools:
             if t["name"] == "members":
-                t["description"] = "Identify this Dot and its allowed DM peer."
+                t["description"] = "Identify this Dot and its registered DM peers on shared channels."
                 continue
             schema = t["inputSchema"]
             if t["name"] == "inbox":
@@ -238,6 +274,8 @@ def tools_for(actor):
         tools.extend(t for t in result["result"]["tools"] if t["name"] == NEW_DM)
         old = upstream(actor, "tools/list", {}, True)
         tools.extend(t for t in old["result"]["tools"] if t["name"] in LEGACY)
+    # A matching native core must advertise the generic tool; never fallback.
+    tools.extend(t for t in result["result"]["tools"] if t["name"] == DIRECT_DM)
     return {"result": {"tools": tools}}
 
 
@@ -262,6 +300,8 @@ def dispatch(actor, method, p):
             return dm_id_page(args)
         if actor == "dot" and name == NEW_DM:
             return new_dot_dm(args)
+        if actor in {"dot", "muse"} and name == DIRECT_DM:
+            return direct_dm(actor, args)
         if actor == "dot" and name in LEGACY:
             return upstream(actor, method, p, True)
         if name not in CHAT:

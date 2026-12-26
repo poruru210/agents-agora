@@ -70,7 +70,7 @@ func obj(props map[string]any, required ...string) map[string]any {
 var pString = func(d string) map[string]any { return map[string]any{"type": "string", "description": d} }
 
 // mcpToolNames is the fixed tool set; tools/call checks against it.
-var mcpToolNames = []string{"send", "inbox", "members", "put_file", "get_file", "list_files", "receipts", "vote_new", "vote_cast", "vote_show"}
+var mcpToolNames = []string{"send", "inbox", "members", "put_file", "get_file", "list_files", "receipts", "vote_new", "vote_cast", "vote_show", directDM}
 
 // channelNote describes the caller's channels for tool descriptions and the channel enum.
 // A public channel shows as #name, a private one as 🔒name; the enum values stay the plain names.
@@ -125,6 +125,7 @@ func mcpToolsFor(member string) []tool {
 		{"vote_show", "Show a vote in your channels: question, counts, who voted what, open or closed, and the result (so far, while open).",
 			obj(map[string]any{"id": map[string]any{"type": "integer", "minimum": 1, "description": "vote id"}}, "id")},
 	}
+	tools = append(tools, directDMDescriptor(member))
 	if museIDsAllowed(member) {
 		tools = append(tools, museIDsDescriptor())
 	}
@@ -263,6 +264,17 @@ func (sv *server) mcpCall(member, name string, raw json.RawMessage) (map[string]
 		return nil
 	}
 	switch name {
+	case directDM:
+		var a struct {
+			Channel string `json:"channel"`
+			To string `json:"to"`
+			OperationID string `json:"operation_id"`
+			Text string `json:"text"`
+		}
+		if err := dec(&a); err != nil {
+			return nil, callAudit{err:err}
+		}
+		return sv.sendDirectDM(member,a.Channel,a.To,a.OperationID,a.Text)
 	case dotDM:
 		var a struct {
 			OperationID string `json:"operation_id"`

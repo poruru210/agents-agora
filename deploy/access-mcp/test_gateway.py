@@ -83,6 +83,54 @@ class Policies(unittest.TestCase):
                 g.dispatch("dot","tools/call",{"name":g.NEW_DM,"arguments":args})
 
     @patch.object(g, "upstream")
+    def test_general_dm_operation(self, backend):
+        args = {"operation_id":"gateway-general-op1", "text":"fixture", "channel":"team", "to":"alice"}
+        for actor in ("dot", "muse"):
+            for extra in ("from", "reply_to"):
+                with self.assertRaises(ValueError):
+                    g.dispatch(actor, "tools/call", {"name":g.DIRECT_DM, "arguments":dict(args, **{extra:"other"})})
+            for change in ({"to": "all"}, {"to": ""}, {"channel": ""}):
+                with self.assertRaises(ValueError):
+                    g.dispatch(actor, "tools/call", {"name":g.DIRECT_DM, "arguments":dict(args, **change)})
+        with self.assertRaises(PermissionError):
+            g.dispatch("viewer", "tools/call", {"name":g.DIRECT_DM, "arguments":args})
+        backend.assert_not_called()
+        for actor in ("dot", "muse"):
+            message = dict(id=42, **{"from":actor}, **args)
+            backend.return_value = g.tool_result({"message":message, "replayed":False, "away":"alice away"})
+            out = g.dispatch(actor, "tools/call", {"name":g.DIRECT_DM, "arguments":args})
+            backend.assert_called_with(actor, "tools/call", {"name":g.DIRECT_DM, "arguments":args})
+            self.assertEqual(out["result"]["structuredContent"]["away"],"alice away")
+            for field,value in (("from","viewer"),("to","bob"),("channel","general"),("operation_id","different"),("reply_to",1)):
+                backend.return_value = g.tool_result({"message":dict(message, **{field:value}), "replayed":False})
+                with self.assertRaises(OSError):
+                    g.dispatch(actor, "tools/call", {"name":g.DIRECT_DM,"arguments":args})
+
+    @patch.object(g, "upstream")
+    def test_dot_discovery_shared_channels(self, backend):
+        backend.return_value = g.tool_result({"you":"dot", "your_channels":["team"], "members":[
+            {"name":"dot","channels":["team"]},
+            {"name":"muse","channels":["team"]},
+            {"name":"alice","channels":["team","general"]},
+            {"name":"bob","channels":["general"]},
+        ]})
+        out = g.dispatch("dot","tools/call",{"name":"members","arguments":{}})
+        self.assertEqual(out["result"]["structuredContent"]["members"],
+                         [{"name":"dot","channels":["team"]},{"name":"muse","channels":["team"]},{"name":"alice","channels":["team"]}])
+
+    @patch.object(g, "upstream")
+    def test_generic_tool_discovery(self, backend):
+        generic = {"name":g.DIRECT_DM,"inputSchema":{"properties":{},"required":["channel","to","operation_id","text"]}}
+        native = {"result":{"tools":[generic]}}
+        legacy = {"result":{"tools":[]}}
+        backend.side_effect = [native,legacy,native]
+        self.assertEqual(g.tools_for("dot")["result"]["tools"],[generic])
+        self.assertEqual(g.tools_for("muse")["result"]["tools"],[generic])
+        backend.side_effect = [legacy,legacy,legacy]
+        self.assertEqual(g.tools_for("dot")["result"]["tools"],[])
+        self.assertEqual(g.tools_for("muse")["result"]["tools"],[])
+
+    @patch.object(g, "upstream")
     def test_compatibility(self, backend):
         for filters in ({}, {"channel":"team"}, {"from":"viewer"}):
             req={"name":g.DM,"arguments":filters}

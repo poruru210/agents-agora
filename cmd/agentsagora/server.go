@@ -75,7 +75,7 @@ type Message struct {
 	Queued string `json:"queued,omitempty"`
 	// Tags: up to 5 labels set at send time; omitted when empty.
 	Tags []string `json:"tags,omitempty"`
-	// OperationID binds one explicit new Dot DM to its durable message. It is opaque, not a secret.
+	// OperationID binds one explicit new direct message to its durable message. It is opaque, not a secret.
 	OperationID string `json:"operation_id,omitempty"`
 }
 
@@ -85,7 +85,7 @@ type store struct {
 	mu             sync.Mutex
 	msgs           []Message
 	notify         chan struct{} // closed and replaced on every append
-	dotOperations  map[string]Message
+	dmOperations   map[string]map[string]Message // operation ID -> historical sending member -> message
 	writeUncertain bool // fail closed after a possibly partial append until state is reopened
 }
 
@@ -93,7 +93,7 @@ func openStore(path string) (*store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	s := &store{path: path, notify: make(chan struct{}), dotOperations: make(map[string]Message)}
+	s := &store{path: path, notify: make(chan struct{}), dmOperations: make(map[string]map[string]Message)}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -120,13 +120,9 @@ func openStore(path string) (*store, error) {
 		}
 		m.Tags = cleanTags(m.Tags)
 		if m.OperationID != "" {
-			if !validDotOperationID(m.OperationID) || m.Channel != chTeam || m.From != "dot" || m.To != "muse" || m.ReplyTo != 0 || m.Kind != "" || m.FileID != "" {
-				return nil, fmt.Errorf("%s:%d: invalid Dot operation record", path, n)
+			if err := s.rememberDMOperation(m); err != nil {
+				return nil, fmt.Errorf("%s:%d: %w", path, n, err)
 			}
-			if _, exists := s.dotOperations[m.OperationID]; exists {
-				return nil, fmt.Errorf("%s:%d: duplicate Dot operation record", path, n)
-			}
-			s.dotOperations[m.OperationID] = m
 		}
 		s.msgs = append(s.msgs, m)
 	}
@@ -201,7 +197,10 @@ func (s *store) appendMsgLocked(m Message, now time.Time) (Message, error) {
 		return m, err
 	}
 	if m.OperationID != "" {
-		s.dotOperations[m.OperationID] = m
+		if s.dmOperations[m.OperationID] == nil {
+			s.dmOperations[m.OperationID] = make(map[string]Message)
+		}
+		s.dmOperations[m.OperationID][m.From] = m
 	}
 	s.msgs = append(s.msgs, m)
 	close(s.notify)
