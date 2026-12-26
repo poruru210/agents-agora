@@ -329,7 +329,7 @@ func TestMCP(t *testing.T) {
 	for _, tl := range tools {
 		names = append(names, tl.(map[string]any)["name"].(string))
 	}
-	if strings.Join(names, ",") != "send,inbox,members,put_file,get_file,list_files,receipts,vote_new,vote_cast,vote_show" {
+	if strings.Join(names, ",") != "send,inbox,members,put_file,get_file,list_files,receipts,vote_new,vote_cast,vote_show,send_dm" {
 		t.Errorf("tools %v", names)
 	}
 	if res, isErr := toolCall(t, f, "bob", "send", map[string]any{"channel": "team", "to": "alice", "text": "via mcp"}); isErr {
