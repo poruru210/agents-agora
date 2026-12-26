@@ -62,6 +62,27 @@ class Policies(unittest.TestCase):
         backend.assert_not_called()
 
     @patch.object(g, "upstream")
+    def test_new_dm_operation(self, backend):
+        args = {"operation_id":"gateway-test-op-0001", "text":"fixture"}
+        message = dict(id=42, channel="team", to="muse", **{"from":"dot"}, **args)
+        for actor in ("muse", "viewer"):
+            with self.assertRaises(PermissionError):
+                g.dispatch(actor, "tools/call", {"name":g.NEW_DM, "arguments":args})
+        for extra in ("to", "channel", "reply_to", "from"):
+            with self.assertRaises(ValueError):
+                g.dispatch("dot", "tools/call", {"name":g.NEW_DM, "arguments":dict(args, **{extra:"other"})})
+        backend.assert_not_called()
+        backend.return_value = g.tool_result({"message":message, "replayed":False})
+        result = g.dispatch("dot","tools/call",{"name":g.NEW_DM,"arguments":args})
+        backend.assert_called_once_with("dot","tools/call",{"name":g.NEW_DM,"arguments":args})
+        self.assertEqual(result["result"]["structuredContent"]["message"]["id"],42)
+        for field, value in (("id",0), ("channel","general"), ("to","all"),
+                             ("from","muse"), ("operation_id","wrong"), ("text","wrong"), ("reply_to",1)):
+            backend.return_value = g.tool_result({"message":dict(message, **{field:value}),"replayed":False})
+            with self.assertRaises(OSError):
+                g.dispatch("dot","tools/call",{"name":g.NEW_DM,"arguments":args})
+
+    @patch.object(g, "upstream")
     def test_compatibility(self, backend):
         for filters in ({}, {"channel":"team"}, {"from":"viewer"}):
             req={"name":g.DM,"arguments":filters}
