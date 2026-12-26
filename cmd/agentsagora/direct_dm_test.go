@@ -120,7 +120,7 @@ func TestDirectDMRetiredToolRemoved(t *testing.T) {
 		t.Fatal(out)
 	}
 	parent := committedID(t, out, false)
-	reply, bad := toolCall(t, f, "dot", "send", map[string]any{"channel": chTeam, "to":"muse", "text":"reply", "reply_to": parent})
+	reply, bad := toolCall(t, f, "dot", "send", map[string]any{"channel": chTeam, "to": "muse", "text": "reply", "reply_to": parent})
 	if bad || reply["message"].(map[string]any)["reply_to"] != float64(parent) {
 		t.Fatalf("ordinary reply broken: %v", reply)
 	}
