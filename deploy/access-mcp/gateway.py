@@ -6,6 +6,7 @@ import hmac
 import http.client
 import json
 import logging
+import re
 import ssl
 from contextvars import ContextVar
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -80,6 +81,7 @@ def tool_result(data):
 
 
 IDS = "list_muse_dm_ids"
+NEW_DM = "send_muse_dm"
 
 def dm_id_page(args):
     if (set(args) != {"since", "limit"} or type(args["since"]) is not int or
@@ -136,6 +138,30 @@ def record_bridge_read(actor, method, params, out):
     msg = r["result"]["structuredContent"]["messages"][0]
     if (msg["id"], msg["channel"], msg["from"], msg["to"]) != (mid, "team", "muse", "dot"):
         raise ValueError("unexpected receipt target")
+
+
+def new_dot_dm(args):
+    # The native core commits the operation ID atomically in the message log.
+    # No independent gateway ledger, fallback raw send, or automatic resend.
+    if (set(args) != {"operation_id", "text"} or
+            not isinstance(args["operation_id"], str) or
+            not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", args["operation_id"]) or
+            not isinstance(args["text"], str) or not args["text"].strip() or
+            len(args["text"].encode("utf-8")) > 16384):
+        raise ValueError("invalid new DM")
+    r = upstream("dot", "tools/call", {"name": NEW_DM, "arguments": args})
+    if "error" in r or r.get("result", {}).get("isError") is True:
+        return r
+    data = r.get("result", {}).get("structuredContent", {})
+    msg = data.get("message", {})
+    if (r.get("result", {}).get("isError") is not False or
+            type(msg.get("id")) is not int or msg["id"] <= 0 or
+            (msg.get("channel"), msg.get("from"), msg.get("to"), msg.get("reply_to", 0)) !=
+            ("team", "dot", "muse", 0) or
+            msg.get("operation_id") != args["operation_id"] or
+            msg.get("text") != args["text"] or type(data.get("replayed")) is not bool):
+        raise OSError("new DM result unconfirmed")
+    return tool_result(data)
 
 
 def dot_call(name, args):
@@ -208,6 +234,8 @@ def tools_for(actor):
                                           "properties": {"since": {"type": "integer", "minimum": 0},
                                                          "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
                                           "required": ["since", "limit"]}})
+        # Advertise only when the native core exposes this exact narrow tool.
+        tools.extend(t for t in result["result"]["tools"] if t["name"] == NEW_DM)
         old = upstream(actor, "tools/list", {}, True)
         tools.extend(t for t in old["result"]["tools"] if t["name"] in LEGACY)
     return {"result": {"tools": tools}}
@@ -232,6 +260,8 @@ def dispatch(actor, method, p):
             raise ValueError
         if actor == "dot" and name == IDS:
             return dm_id_page(args)
+        if actor == "dot" and name == NEW_DM:
+            return new_dot_dm(args)
         if actor == "dot" and name in LEGACY:
             return upstream(actor, method, p, True)
         if name not in CHAT:

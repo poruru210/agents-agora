@@ -75,21 +75,25 @@ type Message struct {
 	Queued string `json:"queued,omitempty"`
 	// Tags: up to 5 labels set at send time; omitted when empty.
 	Tags []string `json:"tags,omitempty"`
+	// OperationID binds one explicit new Dot DM to its durable message. It is opaque, not a secret.
+	OperationID string `json:"operation_id,omitempty"`
 }
 
 // store keeps all messages in memory and appends each new one to the JSONL file.
 type store struct {
-	path   string
-	mu     sync.Mutex
-	msgs   []Message
-	notify chan struct{} // closed and replaced on every append
+	path           string
+	mu             sync.Mutex
+	msgs           []Message
+	notify         chan struct{} // closed and replaced on every append
+	dotOperations  map[string]Message
+	writeUncertain bool // fail closed after a possibly partial append until state is reopened
 }
 
 func openStore(path string) (*store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	s := &store{path: path, notify: make(chan struct{})}
+	s := &store{path: path, notify: make(chan struct{}), dotOperations: make(map[string]Message)}
 	f, err := os.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -115,6 +119,15 @@ func openStore(path string) (*store, error) {
 			m.Channel = chTeam
 		}
 		m.Tags = cleanTags(m.Tags)
+		if m.OperationID != "" {
+			if !validDotOperationID(m.OperationID) || m.Channel != chTeam || m.From != "dot" || m.To != "muse" || m.ReplyTo != 0 || m.Kind != "" || m.FileID != "" {
+				return nil, fmt.Errorf("%s:%d: invalid Dot operation record", path, n)
+			}
+			if _, exists := s.dotOperations[m.OperationID]; exists {
+				return nil, fmt.Errorf("%s:%d: duplicate Dot operation record", path, n)
+			}
+			s.dotOperations[m.OperationID] = m
+		}
 		s.msgs = append(s.msgs, m)
 	}
 	return s, sc.Err()
@@ -152,6 +165,13 @@ func (s *store) appendReply(channel, from, to, text, fileID string, replyTo int6
 func (s *store) appendMsg(m Message, now time.Time) (Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.appendMsgLocked(m, now)
+}
+
+func (s *store) appendMsgLocked(m Message, now time.Time) (Message, error) {
+	if s.writeUncertain {
+		return Message{}, errors.New("previous message append uncertain; reopen store before writing")
+	}
 	var id int64 = 1
 	if len(s.msgs) > 0 {
 		id = s.msgs[len(s.msgs)-1].ID + 1
@@ -167,15 +187,21 @@ func (s *store) appendMsg(m Message, now time.Time) (Message, error) {
 		return m, err
 	}
 	if _, err := f.Write(append(b, '\n')); err != nil {
+		s.writeUncertain = true
 		f.Close()
 		return m, err
 	}
 	if err := f.Sync(); err != nil {
+		s.writeUncertain = true
 		f.Close()
 		return m, err
 	}
 	if err := f.Close(); err != nil {
+		s.writeUncertain = true
 		return m, err
+	}
+	if m.OperationID != "" {
+		s.dotOperations[m.OperationID] = m
 	}
 	s.msgs = append(s.msgs, m)
 	close(s.notify)
