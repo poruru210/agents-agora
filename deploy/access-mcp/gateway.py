@@ -165,6 +165,19 @@ def new_dot_dm(args):
     return tool_result(data)
 
 
+def native_identity(actor):
+    # Resolve the currently authenticated member from the same native token.
+    # Access labels select a credential, not a public member name: renames may
+    # leave that token valid under a different native name.
+    r = upstream(actor, "tools/call", {"name": "members", "arguments": {}})
+    result = r.get("result", {})
+    data = result.get("structuredContent", {})
+    if ("error" in r or result.get("isError") is not False or
+            not isinstance(data.get("you"), str) or not data["you"]):
+        raise OSError("native sender identity unconfirmed")
+    return data
+
+
 def direct_dm(actor, args):
     # Authenticate at Access and use that same actor's native member token.
     # Core applies normal channel membership and DM recipient authorization.
@@ -175,6 +188,7 @@ def direct_dm(actor, args):
             not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", args["operation_id"]) or
             not args["text"].strip() or len(args["text"].encode("utf-8")) > 16384):
         raise ValueError("invalid direct DM")
+    sender = native_identity(actor)["you"]
     r = upstream(actor, "tools/call", {"name": DIRECT_DM, "arguments": args})
     if "error" in r or r.get("result", {}).get("isError") is True:
         return r
@@ -183,7 +197,7 @@ def direct_dm(actor, args):
     if (r.get("result", {}).get("isError") is not False or
             type(msg.get("id")) is not int or msg["id"] <= 0 or
             (msg.get("channel"), msg.get("from"), msg.get("to"), msg.get("reply_to", 0)) !=
-            (args["channel"], actor, args["to"], 0) or
+            (args["channel"], sender, args["to"], 0) or
             msg.get("operation_id") != args["operation_id"] or
             msg.get("text") != args["text"] or type(data.get("replayed")) is not bool):
         raise OSError("direct DM result unconfirmed")
@@ -196,10 +210,7 @@ def dot_call(name, args):
     if name == "members":
         if args:
             raise ValueError
-        identity = upstream("dot", "tools/call", {"name": "members", "arguments": {}})
-        data = identity["result"]["structuredContent"]
-        if data.get("you") != "dot":
-            raise PermissionError
+        data = native_identity("dot")
         channels = data["your_channels"]
         # Return all discoverable DM peers on shared, authorized channels only.
         # No unrelated private member information leaks through discovery.
@@ -208,7 +219,7 @@ def dot_call(name, args):
             shared = [c for c in channels if c in member.get("channels", [])]
             if shared:
                 members.append({"name": member["name"], "channels": shared})
-        return tool_result({"you": "dot", "your_channels": channels, "members": members})
+        return tool_result({"you": data["you"], "your_channels": channels, "members": members})
     if name == "send" and args.get("channel") != "team":
         raise PermissionError
     if name == "inbox":

@@ -211,6 +211,11 @@ func TestDirectDMGatewayLostResponseRestart(t *testing.T) {
 		t.Fatalf("after drop %v", dropped)
 	}
 	original := float64(f.sv.store.msgs[0].ID)
+	// Access label and token are unchanged; native sender name changes.
+	// Reconciliation must recover original ID despite this rename.
+	if err := renameMember("dot", "dot-new", "local-cli", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	restartFixture(t, f)
 	got := run("retry", "dot")
 	if got["replayed"] != true || got["id"] != original || len(f.sv.store.msgs) != 1 {
@@ -219,6 +224,14 @@ func TestDirectDMGatewayLostResponseRestart(t *testing.T) {
 	other := run("retry", "muse") // same ID, new authenticated sender
 	if other["replayed"] != false || other["id"] == original || len(f.sv.store.msgs) != 2 {
 		t.Fatalf("sender namespace %v", other)
+	}
+	if err := renameMember("muse", "muse-new", "local-cli", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	restartFixture(t, f)
+	otherReplay := run("retry", "muse")
+	if otherReplay["replayed"] != true || otherReplay["id"] != other["id"] || len(f.sv.store.msgs) != 2 {
+		t.Fatalf("renamed Muse retry %v", otherReplay)
 	}
 	fresh := run("fresh", "dot")
 	if fresh["replayed"] != false || fresh["id"] == original || len(f.sv.store.msgs) != 3 {

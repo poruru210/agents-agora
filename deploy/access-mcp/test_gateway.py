@@ -97,14 +97,34 @@ class Policies(unittest.TestCase):
         backend.assert_not_called()
         for actor in ("dot", "muse"):
             message = dict(id=42, **{"from":actor}, **args)
-            backend.return_value = g.tool_result({"message":message, "replayed":False, "away":"alice away"})
+            identity = g.tool_result({"you": actor})
+            backend.side_effect = [identity, g.tool_result({"message":message, "replayed":False, "away":"alice away"})]
             out = g.dispatch(actor, "tools/call", {"name":g.DIRECT_DM, "arguments":args})
             backend.assert_called_with(actor, "tools/call", {"name":g.DIRECT_DM, "arguments":args})
             self.assertEqual(out["result"]["structuredContent"]["away"],"alice away")
             for field,value in (("from","viewer"),("to","bob"),("channel","general"),("operation_id","different"),("reply_to",1)):
-                backend.return_value = g.tool_result({"message":dict(message, **{field:value}), "replayed":False})
+                backend.side_effect = [identity, g.tool_result({"message":dict(message, **{field:value}), "replayed":False})]
                 with self.assertRaises(OSError):
                     g.dispatch(actor, "tools/call", {"name":g.DIRECT_DM,"arguments":args})
+
+    @patch.object(g, "upstream")
+    def test_direct_dm_native_rename(self, backend):
+        args = {"operation_id":"gateway-renamed-op1","text":"fixture","channel":"team","to":"alice"}
+        row = dict(id=42, **{"from":"muse-renamed"}, **args)
+        identity = g.tool_result({"you":"muse-renamed"})
+        backend.side_effect = [identity,g.tool_result({"message":row,"replayed":True})]
+        out = g.dispatch("muse", "tools/call", {"name":g.DIRECT_DM,"arguments":args})
+        self.assertEqual(out["result"]["structuredContent"]["message"]["from"],"muse-renamed")
+        self.assertEqual(backend.call_args_list[0].args,("muse","tools/call",{"name":"members","arguments":{}}))
+        self.assertEqual(backend.call_args_list[1].args,("muse","tools/call",{"name":g.DIRECT_DM,"arguments":args}))
+        backend.side_effect = [identity,g.tool_result({"message":dict(row, **{"from":"muse"}),"replayed":True})]
+        with self.assertRaises(OSError):
+            g.dispatch("muse","tools/call",{"name":g.DIRECT_DM,"arguments":args})
+        backend.reset_mock()
+        backend.side_effect = [g.rpc_error(-32603,"missing native identity")]
+        with self.assertRaises(OSError):
+            g.dispatch("muse","tools/call",{"name":g.DIRECT_DM,"arguments":args})
+        backend.assert_called_once_with("muse","tools/call",{"name":"members","arguments":{}})
 
     @patch.object(g, "upstream")
     def test_dot_discovery_shared_channels(self, backend):

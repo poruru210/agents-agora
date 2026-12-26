@@ -17,7 +17,7 @@ def core(actor, method, params, legacy=False):
                          "Authorization":"Bearer " + cfg["synthetic_fixture_key"]})
     with urllib.request.urlopen(req, timeout=5) as response:
         body = response.read()
-    if mode == "drop":
+    if mode == "drop" and params.get("name") in {g.NEW_DM, g.DIRECT_DM}:
         # Discard the entire successful response before gateway sees it.
         # The test asserts the native message was already stored.
         raise OSError("fixture transport lost response")
