@@ -52,7 +52,7 @@ class Output(BytesIO):
             raise BrokenPipeError()
         return super().write(data)
 
-def read(mid, legacy=False, fail=False):
+def read(mid, legacy=False, fail=False, sender="muse", channel="team", denied=False):
     h = object.__new__(g.Gateway)
     h.path = "/mcp"
     h.connection = SimpleNamespace(settimeout=lambda _:None)
@@ -61,12 +61,20 @@ def read(mid, legacy=False, fail=False):
     h.headers["Host"] = "test"
     h.headers["Cf-Access-Jwt-Assertion"] = "fixture"
     params = ({"name":"read_muse_dm","arguments":{"message_id":mid}} if legacy else
-              {"name":"inbox","arguments":{"channel":"team","from":"muse","limit":1,"since":mid-1}})
+              {"name":"inbox","arguments":{"channel":channel,"from":sender,"limit":1,"since":mid-1}})
     raw = json.dumps(dict(jsonrpc="2.0",id=1,method="tools/call",params=params)).encode()
     h.headers["Content-Length"] = str(len(raw))
     h.rfile,h.wfile = BytesIO(raw),Output(fail)
     h.do_POST()
-    assert b"private-fixture-body" in h.wfile.getvalue()
+    reply = json.loads(h.wfile.getvalue())
+    if denied:
+        assert reply["error"]["code"] == -32602 and b"private-fixture-body" not in h.wfile.getvalue()
+    else:
+        assert b"private-fixture-body" in h.wfile.getvalue()
+        if not legacy:
+            msg, = reply["result"]["structuredContent"]["messages"]
+            assert (msg["id"], msg["from"], msg["to"], msg["channel"]) == (mid,sender,"dot",channel)
+
 
 read(ids[0], True)
 read(ids[1])
@@ -77,3 +85,19 @@ except BrokenPipeError:
     pass
 else:
     raise AssertionError("write failure not exercised")
+
+exact = cfg["exact_cases"]
+read(exact["bob"], sender="viewer", denied=True)
+read(exact["all"], sender="viewer", denied=True)
+read(exact["dot"], sender="alice", denied=True)
+read(exact["dot"], sender="viewer", channel="general", denied=True)
+read(exact["alice"]+100, sender="viewer", denied=True)
+read(exact["dot"], sender="viewer")
+read(exact["alice"], sender="alice")
+try:
+    read(exact["failed-write"], sender="viewer", fail=True)
+except BrokenPipeError:
+    pass
+else:
+    raise AssertionError("Viewer response failure not exercised")
+print("web Viewer->Dot and agent->Dot exact reads passed; foreign/public/wrong sender/channel/missing/writer failure retained no Dot receipt")

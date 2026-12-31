@@ -304,6 +304,7 @@ func (sv *server) mcpCall(member, name string, raw json.RawMessage) (map[string]
 		return out, callAudit{Channel: a.Channel, Size: int64(len(a.Text)), Target: a.To, err: err}
 	case "inbox":
 		var a struct {
+			ExactDM   string `json:"exact_dm"`
 			Channel   string
 			Since     int64
 			Limit     int
@@ -315,6 +316,37 @@ func (sv *server) mcpCall(member, name string, raw json.RawMessage) (map[string]
 		}
 		if err := dec(&a); err != nil {
 			return nil, callAudit{err: err}
+		}
+		if a.ExactDM != "" {
+			// Distinct from a paged inbox: never fetch or mark a neighbouring row.
+			var exact struct {
+				Channel string
+				From    string
+				Since   *int64
+				Limit   int
+				Mode    string `json:"exact_dm"`
+			}
+			if err := dec(&exact); err != nil {
+				return nil, callAudit{err: err}
+			}
+			nt := currentNames()
+			base, ok := nt.baseOf(member)
+			if !ok || base != "dot" || exact.Channel != chTeam || !slices.Contains(nt.channels(member), chTeam) ||
+				exact.From == "" || exact.Since == nil || *exact.Since < 0 || *exact.Since >= 1<<63-1 || exact.Limit != 1 ||
+				(exact.Mode != "peek" && exact.Mode != "deliver") {
+				return nil, callAudit{err: errCode(http.StatusForbidden, "not allowed")}
+			}
+			m, found := sv.store.get(*exact.Since + 1)
+			m = nt.showMsg(m)
+			if !found || m.Channel != chTeam || m.From != exact.From || m.To != member {
+				return nil, callAudit{err: errCode(http.StatusForbidden, "not allowed")}
+			}
+			// The access gateway peeks first and confirms delivery only after its own write.
+			audit := callAudit{Channel: chTeam}
+			if exact.Mode == "deliver" {
+				audit.afterWrite = func() { sv.deliveredIDs(member, []int64{m.ID}) }
+			}
+			return map[string]any{"messages": []Message{m}, "next_since": m.ID, "more": false}, audit
 		}
 		thread := ""
 		if a.Thread != 0 {

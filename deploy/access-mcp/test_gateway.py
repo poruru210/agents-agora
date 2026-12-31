@@ -166,15 +166,26 @@ class Policies(unittest.TestCase):
 
     @patch.object(g, "upstream")
     def test_exact_direct_message(self, backend):
-        args = {"channel":"other", "from":"viewer", "since":41, "limit":1}
-        row = {"id":42, "channel":"other", "from":"viewer", "to":"dot"}
-        for change in [{"to":"all"}, {"to":"muse"}, {"from":"muse"}, {"channel":"team"}, {"id":43}]:
-            backend.return_value = g.tool_result({"messages":[dict(row, **change)]})
+        args = {"channel":"team", "from":"viewer", "since":41, "limit":1}
+        row = {"id":42, "channel":"team", "from":"viewer", "to":"dot"}
+        identity = g.tool_result({"you":"dot"})
+        def response(msg):
+            return g.tool_result({"messages":[msg], "next_since":42, "more":False})
+        for change in [{"to":"all"}, {"to":"muse"}, {"from":"muse"}, {"channel":"general"}, {"id":43}]:
+            backend.side_effect = [identity, response(dict(row, **change))]
             with self.assertRaises(PermissionError):
                 g.dot_call("inbox", args)
-        backend.return_value = g.tool_result({"messages":[row]})
+        for change in [{"channel":"general"},{"limit":True},{"since":True},{"sent":True},{"from":""}]:
+            backend.reset_mock()
+            with self.assertRaises(ValueError):
+                g.dot_call("inbox",dict(args, **change))
+            backend.assert_not_called()
+        backend.side_effect = [identity, response(row)]
         self.assertEqual(g.dot_call("inbox",args)["result"]["structuredContent"]["messages"], [row])
-
+        backend.assert_called_with("dot","tools/call",{"name":"inbox","arguments":dict(args,exact_dm="peek")})
+        backend.side_effect = [identity, g.rpc_error(-32602, "old core")]
+        with self.assertRaises(PermissionError):
+            g.dot_call("inbox",args)
 
     @patch.object(g, "relay")
     def test_websocket(self, relay):

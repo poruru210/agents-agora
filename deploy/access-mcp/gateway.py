@@ -116,6 +116,9 @@ def record_bridge_read(actor, method, params, out):
     result = out.get("result", {})
     if not isinstance(args, dict) or result.get("isError") or not result.get("content"):
         return
+    if params.get("name") == "inbox" and args.get("channel") == "team" and args.get("from") != "muse":
+        exact_native_read(args, "deliver")
+        return
     if params.get("name") == "read_muse_dm":
         mid = args.get("message_id")
         row = json.loads(result["content"][0]["text"])
@@ -151,6 +154,26 @@ def native_identity(actor):
             not isinstance(data.get("you"), str) or not data["you"]):
         raise OSError("native sender identity unconfirmed")
     return data
+
+
+def exact_native_read(args, mode):
+    # The native identity and the lookup both use the authenticated Dot credential.
+    # Do not fall back to a range read if the installed core is too old.
+    you = native_identity("dot")["you"]
+    r = upstream("dot", "tools/call", {"name": "inbox", "arguments": dict(args, exact_dm=mode)})
+    result = r.get("result", {})
+    data = result.get("structuredContent", {})
+    rows = data.get("messages")
+    mid = args["since"] + 1
+    if ("error" in r or result.get("isError") is not False or
+            not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict)):
+        raise PermissionError
+    msg = rows[0]
+    if (type(msg.get("id")) is not int or (msg["id"], msg.get("to"), msg.get("from"),
+            msg.get("channel")) != (mid, you, args["from"], "team") or
+            type(data.get("next_since")) is not int or data["next_since"] != mid or data.get("more") is not False):
+        raise PermissionError
+    return tool_result({"messages": [msg], "next_since": mid, "more": False})
 
 
 def direct_dm(actor, args):
@@ -199,19 +222,13 @@ def dot_call(name, args):
         raise PermissionError
     if name == "inbox":
         since = args.get("since")
-        if (set(args) != {"channel", "from", "since", "limit"} or not args["from"] or not args["channel"]
-                or type(since) is not int or since < 0 or args["limit"] != 1):
+        if (set(args) != {"channel", "from", "since", "limit"} or args["channel"] != "team"
+                or not isinstance(args["from"], str) or not args["from"]
+                or type(since) is not int or not 0 <= since < (1 << 63) - 1
+                or type(args["limit"]) is not int or args["limit"] != 1):
             raise ValueError
-        if (args["channel"], args["from"]) != ("team", "muse"):
-            r = upstream("dot", "tools/call", {"name": "inbox", "arguments": args})
-            rows = r.get("result", {}).get("structuredContent", {}).get("messages") or []
-            if not rows:
-                raise PermissionError
-            msg = rows[0]
-            if (msg.get("id"), msg.get("to"), msg.get("from"), msg.get("channel")) != (
-                    since + 1, "dot", args["from"], args["channel"]):
-                raise PermissionError
-            return tool_result({"messages": [msg], "next_since": msg["id"], "more": False})
+        if args["from"] != "muse":
+            return exact_native_read(args, "peek")
         op, data = "read_muse_dm", {"message_id": since + 1}
     else:
         if set(args) != {"channel", "to", "reply_to", "text"} or args["to"] != "muse":
@@ -241,7 +258,7 @@ def tools_for(actor):
             schema = t["inputSchema"]
             if t["name"] == "inbox":
                 t["description"] = "Read one DM addressed to dot by ID. Set since to message ID minus one."
-                fields = {"channel": None, "from": None, "limit": 1, "since": None}
+                fields = {"channel": "team", "from": None, "limit": 1, "since": None}
             else:
                 t["description"] = "Reply once to a verified Muse DM using its ID as reply_to."
                 fields = {"channel": "team", "to": "muse", "reply_to": None, "text": None}
